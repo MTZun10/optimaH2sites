@@ -1,0 +1,142 @@
+scenario:
+  country: ["TH"]
+  weather_year: ["2023"]
+
+project_lifetime: 30
+
+pad_deg: 0.1
+
+batch_size: 500
+
+buffer:
+  landuse: 1000
+  build: 1000
+  water: 500
+  roads: 1000
+  rails: 1000
+  dem: 0
+
+plant_area: 0.3
+
+DEM:
+  min: 0
+  max: 2000
+
+resources: ["Solar"]
+
+Hydrogen: ["500bar"]
+
+rasters:
+  elevation:
+    path: "Parameters/raw data/DEM.tif"
+    stat: "mean"
+
+  population:
+    path: "Parameters/raw data/ppp_2020_1km_Aggregated.tif"
+    stat: "sum"
+
+  temperature:
+    path: "Parameters/raw data/TEMP.tif"
+    stat: "mean"
+
+  precipitation:
+    path: "Parameters/raw data/AnnualAverage.tif"
+    stat: "mean"
+
+  GHI:
+    path: "Parameters/raw data/GHI.tif"
+    stat: "mean"
+
+  windspeed:
+    path: "Parameters/raw data/gwa3_250_windspeed_100m.tif"
+    stat: "mean"
+
+  pga:
+    path: "Parameters/raw data/v2023_1_pga_475_rock_3min.tif"
+    stat: "mean"
+
+conflict:
+  year: 2025
+  risk_col: "CON_risk"
+  area_crs: "EPSG:6933"
+  chunk_size: 20000
+
+vector:
+  distance_crs: "EPSG:6933"
+  max_workers: 4
+
+ranking:
+  enabled: true
+  weights_path: "Parameters/clean data/weights.xlsx"
+  weights_sheet: "weights"
+  scenarios: ["Scenario 2", "Scenario 3"]
+
+paths:
+  # Core shapes
+  country_shapes: "Parameters/country_shapes.parquet"
+
+  # EV
+  ev_clean: "Parameters/clean data/ev_{country}.parquet"
+
+  # DEM
+  dem_raw: "Parameters/raw data/DEM.tif"
+  dem_clean: "Parameters/clean data/DEM_{country}.parquet"
+
+  # Ocean
+  ocean_raw: "Parameters/raw data/ocean.parquet"
+  ocean_clean: "Parameters/clean data/ocean_{country}.parquet"
+
+  # Grid
+  grid_raw: "Parameters/raw data/grid.gpkg"
+  grid_clean: "Parameters/clean data/grid_{country}.parquet"
+
+  # Disasters
+  disasters_raw: "Parameters/raw data/pend-gdis-1960-2018-disasterlocations.gpkg"
+  disasters_clean: "Parameters/clean data/disasters_prob_{country}.parquet"
+
+  # Environmental risk inputs
+  aqueduct_raw: "Parameters/raw data/water_stress_aquaduct3.gpkg"
+  ccvi_raw: "Parameters/raw data/ccvi-full-2025-4/index-full.parquet"
+
+  # Final country output
+  country_output: "output/countries/{country}.parquet"
+
+  # Raw OSM inputs per country
+  landuse: "Parameters/raw data/{country}/gis_osm_landuse_a_free_1.shp"
+  water:   "Parameters/raw data/{country}/gis_osm_waterways_free_1.shp"
+  roads:   "Parameters/raw data/{country}/gis_osm_roads_free_1.shp"
+  rails:   "Parameters/raw data/{country}/gis_osm_railways_free_1.shp"
+
+  weather_clean: "Parameters/clean data/weather/{country}/{country}.nc"
+  country_output: "output/countries/{country}.parquet"
+
+  # Weather cutout
+  weather_clean: "Parameters/clean data/weather/{country}/{country}.nc"
+
+  # LCOH output
+  lcoh_output: "output/countries/{country}_baseline.parquet"
+
+vector_paths:
+  dist_road:      "Parameters/raw data/{country}/gis_osm_roads_free_1.shp"
+  dist_rail:      "Parameters/raw data/{country}/gis_osm_railways_free_1.shp"
+  dist_grid:      "Parameters/clean data/grid_{country}.parquet"
+  dist_water:     "Parameters/raw data/{country}/gis_osm_waterways_free_1.shp"
+  dist_ev:        "Parameters/clean data/ev_{country}.parquet"
+  dist_industry:  "Parameters/raw data/{country}/gis_osm_landuse_a_free_1.shp"
+  dist_uni:       "Parameters/raw data/{country}/gis_osm_pois_a_free_1.shp"
+  dist_ocean:     "Parameters/clean data/ocean_{country}.parquet"
+
+
+lcoh:
+  country_parameters: "Parameters/clean data/country_parameters.xlsx"
+  country_parameters_sheet: "baseline"
+  technology_parameters: "Parameters/clean data/technology_parameters.xlsx"
+  water_sheet: "Water"
+
+  batch_size: 30000
+  n_simulations: 10
+  uncertainty: 0.2
+  n_jobs: 15
+  keep_temp: false
+
+  input_distance_unit: "km"

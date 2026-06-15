@@ -1,0 +1,23 @@
+# Outputs
+output/
+
+# Local/raw/processed data
+Parameters/raw data/
+Parameters/clean data/weather/
+
+# Large generated files
+*.parquet
+*.nc
+*.tif
+*.tiff
+*.geoparquet
+
+# Snakemake / Python cache
+.snakemake/
+__pycache__/
+.ipynb_checkpoints/
+
+# Logs and local env
+*.log
+.env
+.venv/
