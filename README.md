@@ -1,6 +1,6 @@
-# optimaH2sites
+# H2OPTIMA
 
-`optimaH2sites` is a Python/Snakemake workflow for identifying and evaluating potential green hydrogen production sites using spatial screening, multi-criteria decision analysis (MCDA), and levelized cost of hydrogen (LCOH) modelling.
+`H2OPTIMA` is a Python/Snakemake workflow for identifying and evaluating potential green hydrogen production sites using spatial screening, multi-criteria decision analysis (MCDA), and levelized cost of hydrogen (LCOH) modelling.
 
 The workflow combines geospatial constraints, renewable resource indicators, infrastructure proximity, water stress, hazard exposure, conflict risk, and techno-economic hydrogen production costs to support spatially explicit hydrogen site assessment.
 
