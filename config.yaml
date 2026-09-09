@@ -2,7 +2,7 @@ scenario:
   country: ["TH"]
   weather_year: ["2023"]
 
-project_lifetime: 30
+project_lifetime: 20
 
 pad_deg: 0.1
 

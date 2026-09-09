@@ -16,7 +16,6 @@ import pandas as pd
 import pycountry
 import xarray as xr
 from dask.distributed import Client
-from scipy.stats import triang
 from tqdm import tqdm
 
 warnings.filterwarnings("ignore", category=FutureWarning)
@@ -58,15 +57,22 @@ def safe_divide(numerator, denominator):
         return result
 
 
-def sample_triangular(low, mode, high):
+
+def sample_triangular(low, mode, high, rng):
     low = float(low)
     mode = float(mode)
     high = float(high)
     if high == low:
         return low
+
     c = (mode - low) / (high - low)
     c = min(max(c, 0.0), 1.0)
-    return triang(c=c, loc=low, scale=high - low).rvs()
+
+    u = rng.uniform(0.0, 1.0)
+    if u <= c:
+        return low + math.sqrt(u * (high - low) * (mode - low))
+    else:
+        return high - math.sqrt((1.0 - u) * (high - low) * (high - mode))
 
 
 def require_index_key(obj, key, obj_name):
@@ -371,58 +377,80 @@ def _calc_annual_power(monthly_profiles, loc_id, cap):
     return annual_power_mwh, average_cf
 
 
-def _re_costs(country_parameters, CRF_func, country, cap, re_type):
+
+def _sample_re_unit_costs(country_parameters, CRF_func, country, re_type, rng):
     unit_capex = sample_triangular(
         country_parameters.at[country, f"{re_type} capital cost ($/MW) - low"],
         country_parameters.at[country, f"{re_type} capital cost ($/MW)"],
         country_parameters.at[country, f"{re_type} capital cost ($/MW) - high"],
+        rng,
     )
-    capex = unit_capex * cap
 
     opex_frac = sample_triangular(
         country_parameters.at[country, f"{re_type} opex percent - low"],
         country_parameters.at[country, f"{re_type} opex percent"],
         country_parameters.at[country, f"{re_type} opex percent - high"],
+        rng,
     )
-    opex = capex * opex_frac
 
     crf_re = CRF_func(
         country_parameters.at[country, f"{re_type} interest rate"],
         country_parameters.at[country, f"{re_type} lifetime (years)"],
     )
-    return capex, opex, crf_re
+    return unit_capex, opex_frac, crf_re
 
 
-def _elec_costs(country_parameters, CRF_func, country, electrolyzer_capacity_mw):
+def _sample_elec_unit_costs(country_parameters, CRF_func, country, rng):
     unit_capex = sample_triangular(
         country_parameters.at[country, "Electrolyzer capital cost ($/MW) - low"],
         country_parameters.at[country, "Electrolyzer capital cost ($/MW)"],
         country_parameters.at[country, "Electrolyzer capital cost ($/MW) - high"],
+        rng,
     )
-    elx_capex = unit_capex * electrolyzer_capacity_mw
 
     opex_frac = sample_triangular(
         country_parameters.at[country, "Electrolyzer opex percent - low"],
         country_parameters.at[country, "Electrolyzer opex percent"],
         country_parameters.at[country, "Electrolyzer opex percent - high"],
+        rng,
     )
-    elx_opex = elx_capex * opex_frac
 
     crf_elx = CRF_func(
         country_parameters.at[country, "Plant interest rate"],
         country_parameters.at[country, "Plant lifetime (years)"],
     )
-    return elx_capex, elx_opex, crf_elx
+    return unit_capex, opex_frac, crf_elx
 
 
-def _compute_resource_row(resource_name, monthly_profiles, installed_capacity_mw, loc_id, country_name, country_parameters, CRF_func, eff):
+def _compute_resource_row(
+    resource_name,
+    monthly_profiles,
+    installed_capacity_mw,
+    loc_id,
+    eff,
+    unit_capex,
+    opex_frac,
+    crf_re,
+    elx_unit_capex,
+    elx_opex_frac,
+    crf_elx,
+):
+    """
+    Unit costs (unit_capex, opex_frac, crf_re, elx_unit_capex,
+    elx_opex_frac, crf_elx) are sampled once per country per
+    simulation upstream and passed in here — see FIX note above
+    _sample_re_unit_costs / _sample_elec_unit_costs.
+    """
     cap = float(installed_capacity_mw.loc[loc_id])
     annual_power_mwh, average_cf = _calc_annual_power(monthly_profiles, loc_id, cap)
     electrolyzer_capacity_mw = cap * 0.8
     annual_h2_kg = _power_to_h2_kg(annual_power_mwh, eff)
 
-    capex, opex, crf_re = _re_costs(country_parameters, CRF_func, country_name, cap, resource_name)
-    elx_capex, elx_opex, crf_elx = _elec_costs(country_parameters, CRF_func, country_name, electrolyzer_capacity_mw)
+    capex = unit_capex * cap
+    opex = capex * opex_frac
+
+    elx_capex = elx_unit_capex * electrolyzer_capacity_mw
+    elx_opex = elx_capex * elx_opex_frac
 
     lcoe = safe_divide((crf_re * capex + opex), annual_power_mwh)
     production_cost = safe_divide(
@@ -441,7 +469,16 @@ def _compute_resource_row(resource_name, monthly_profiles, installed_capacity_mw
     }
 
 
-def _apply_water_and_attach_columns(results, locations, country_name, country_parameters, water_data, uncertainty, rng):
+def _apply_water_and_attach_columns(
+    results,
+    locations,
+    country_name,
+    country_parameters,
+    water_data,
+    uncertainty,
+    rng,
+    elec_price_uncertainty=0.1,
+):
     required_water_keys = [
         "Freshwater treatment electricity demand (kWh/m3)",
         "Ocean water treatment electricity demand (kWh/m3)",
@@ -490,12 +527,18 @@ def _apply_water_and_attach_columns(results, locations, country_name, country_pa
         water_data["Desalinated water specific cost (USD/m3) - low"],
         water_data["Desalinated water specific cost (USD/m3)"],
         water_data["Desalinated water specific cost (USD/m3) - high"],
+        rng,
     )
     water_demand = water_data["Water demand  (L/kg H2)"]
     seawater_demand = water_data["Seawater demand  (L/kg H2)"]
 
     base = locations.loc[results.index].copy()
-    elec_price_scalar = float(country_parameters.at[country_name, "Electricity price (USD/kWh)"])
+
+    elec_price_mean = float(country_parameters.at[country_name, "Electricity price (USD/kWh)"])
+    elec_price_scalar = rng.normal(
+        loc=elec_price_mean,
+        scale=elec_price_uncertainty * elec_price_mean,
+    )
     elec_price = np.full(len(base), elec_price_scalar)
 
     if "dist_water" in base.columns:
@@ -598,6 +641,7 @@ def complete_hydrogen_cost_pipeline(
     locations,
     country_name,
     uncertainty=0.2,
+    elec_price_uncertainty=0.1,
     country_parameters=None,
     water_data=None,
     CRF=None,
@@ -630,10 +674,22 @@ def complete_hydrogen_cost_pipeline(
                 f"Available columns sample: {list(country_parameters.columns[:30])}"
             )
 
+
         eff = sample_triangular(
             country_parameters.at[country_name, "Electrolyzer efficiency (%) - low"],
             country_parameters.at[country_name, "Electrolyzer efficiency (%)"],
             country_parameters.at[country_name, "Electrolyzer efficiency (%) - high"],
+            rng,
+        )
+
+        solar_unit_capex, solar_opex_frac, crf_solar = _sample_re_unit_costs(
+            country_parameters, CRF, country_name, "Solar", rng
+        )
+        wind_unit_capex, wind_opex_frac, crf_wind = _sample_re_unit_costs(
+            country_parameters, CRF, country_name, "Wind", rng
+        )
+        elx_unit_capex, elx_opex_frac, crf_elx = _sample_elec_unit_costs(
+            country_parameters, CRF, country_name, rng
         )
 
         solar_density_km2_per_mw = rng.normal(loc=0.0303514, scale=0.3 * 0.0303514)
@@ -675,20 +731,26 @@ def complete_hydrogen_cost_pipeline(
                 solar_monthly_profiles,
                 solar_installed_capacity_mw,
                 loc_id,
-                country_name,
-                country_parameters,
-                CRF,
                 eff,
+                solar_unit_capex,
+                solar_opex_frac,
+                crf_solar,
+                elx_unit_capex,
+                elx_opex_frac,
+                crf_elx,
             )
             wind_row = _compute_resource_row(
                 "Wind",
                 wind_monthly_profiles,
                 wind_installed_capacity_mw,
                 loc_id,
-                country_name,
-                country_parameters,
-                CRF,
                 eff,
+                wind_unit_capex,
+                wind_opex_frac,
+                crf_wind,
+                elx_unit_capex,
+                elx_opex_frac,
+                crf_elx,
             )
 
             rows.append({"ID": loc_id, "area_km2": float(area_km2.loc[loc_id]), **solar_row, **wind_row})
@@ -705,6 +767,7 @@ def complete_hydrogen_cost_pipeline(
             water_data,
             uncertainty,
             rng,
+            elec_price_uncertainty=elec_price_uncertainty,
         )
         return results
 
@@ -1121,12 +1184,7 @@ def run_lcoh_for_country(
             dfs.append(batch_result)
             batch_tmp_files.append(tmp_file)
 
-            # --------------------------------------------------
-            # CHECKPOINT SAVE:
-            # Save all completed batches so far to final output.
-            # This means output/countries/TH_baseline.parquet exists
-            # even before all batches are finished.
-            # --------------------------------------------------
+
             checkpoint = pd.concat(dfs, axis=0)
 
             _save_parquet(
