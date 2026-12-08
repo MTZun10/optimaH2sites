@@ -353,8 +353,15 @@ def _power_to_h2_kg(mwh, eff, lhv_h2=33.33):
     return (mwh * 1000.0 * eff) / lhv_h2 if mwh > 0 else 0.0
 
 
-def _calc_annual_power(monthly_profiles, loc_id, cap):
+def _calc_annual_power(monthly_profiles, loc_id, cap, electrolyzer_ratio=0.8):
+    """
+    Returns annual generation E_annual = P * sum(g * dt), the average capacity factor,
+    and the energy the electrolyser can absorb
+    E_cons = sum(min(P * g, P_ely) * dt), with P_ely = electrolyzer_ratio * P.
+    """
     annual_power_mwh = 0.0
+    annual_consumed_mwh = 0.0
+    electrolyzer_capacity_mw = electrolyzer_ratio * cap
     hours_total = 0.0
 
     for i, df in enumerate(monthly_profiles):
@@ -371,10 +378,11 @@ def _calc_annual_power(monthly_profiles, loc_id, cap):
             dt_hours = 1.0
 
         annual_power_mwh += float((re_ts * cap).sum() * dt_hours)
+        annual_consumed_mwh += float((re_ts * cap).clip(upper=electrolyzer_capacity_mw).sum() * dt_hours)
         hours_total += len(re_ts) * dt_hours
 
     average_cf = annual_power_mwh / (cap * hours_total) if cap > 0 and hours_total > 0 else np.nan
-    return annual_power_mwh, average_cf
+    return annual_power_mwh, average_cf, annual_consumed_mwh
 
 
 
@@ -442,9 +450,12 @@ def _compute_resource_row(
     _sample_re_unit_costs / _sample_elec_unit_costs.
     """
     cap = float(installed_capacity_mw.loc[loc_id])
-    annual_power_mwh, average_cf = _calc_annual_power(monthly_profiles, loc_id, cap)
+    annual_power_mwh, average_cf, annual_clipped_mwh = _calc_annual_power(
+        monthly_profiles, loc_id, cap, electrolyzer_ratio=0.8
+    )
     electrolyzer_capacity_mw = cap * 0.8
-    annual_h2_kg = _power_to_h2_kg(annual_power_mwh, eff)
+    # hydrogen is produced only from the energy the electrolyser can absorb (E_cons)
+    annual_h2_kg = _power_to_h2_kg(annual_clipped_mwh, eff)
 
     capex = unit_capex * cap
     opex = capex * opex_frac
@@ -462,6 +473,7 @@ def _compute_resource_row(
     return {
         f"{prefix}_installed_capacity_mw": cap,
         f"{prefix}_annual_power_mwh": annual_power_mwh,
+        f"{prefix}_annual_clipped_mwh": annual_clipped_mwh,
         f"{prefix}_electrolyzer_capacity_mw": electrolyzer_capacity_mw,
         f"{prefix}_annual_h2_kg": annual_h2_kg,
         f"{prefix}_lcoe": lcoe,
@@ -614,6 +626,7 @@ def _apply_water_and_attach_columns(
         "area_km2",
         "solar_installed_capacity_mw",
         "solar_annual_power_mwh",
+        "solar_annual_clipped_mwh",
         "solar_electrolyzer_capacity_mw",
         "solar_annual_h2_kg",
         "solar_lcoe",
@@ -621,6 +634,7 @@ def _apply_water_and_attach_columns(
         "solar_lcoh",
         "wind_installed_capacity_mw",
         "wind_annual_power_mwh",
+        "wind_annual_clipped_mwh",
         "wind_electrolyzer_capacity_mw",
         "wind_annual_h2_kg",
         "wind_lcoe",
@@ -818,8 +832,8 @@ def monte_carlo_lcoh_simulation_parallel(
     temp_files = []
 
     progress_lock = Lock()
-    progress_state = {}       # sim_idx -> rows completed
-    finished_sims = set()      # completed/loaded/empty/failed sims
+    progress_state = {}     
+    finished_sims = set()    
 
     pbar = tqdm(
         total=float(n_simulations),
@@ -891,7 +905,6 @@ def monte_carlo_lcoh_simulation_parallel(
             progress_state[int(sim_idx)] = 0
             _refresh_progress()
 
-        # If temp file already exists, treat it as one completed simulation.
         if os.path.exists(temp_file):
             _mark_finished(sim_idx)
             return sim_idx, temp_file, "loaded"
@@ -1090,11 +1103,7 @@ def run_lcoh_for_country(
         locations.index = locations.index.astype(str)
     locations = locations[~locations.index.duplicated(keep="first")]
 
-    if "area_km2" not in locations.columns:
-        if "area" in locations.columns:
-            locations["area_km2"] = pd.to_numeric(locations["area"], errors="coerce")
-        else:
-            locations["area_km2"] = locations.to_crs("EPSG:6933").geometry.area / 1e6
+    locations["area_km2"] = locations.to_crs("EPSG:6933").geometry.area / 1e6
 
     dist_cols = [c for c in locations.columns if c.startswith("dist_")]
     if dist_cols and input_distance_unit.lower() in ["m", "meter", "metre", "meters", "metres"]:
@@ -1172,7 +1181,7 @@ def run_lcoh_for_country(
                 precomputed=precomputed,
             )
 
-            # Save this completed batch immediately
+
             _save_parquet(
                 result,
                 tmp_file,
